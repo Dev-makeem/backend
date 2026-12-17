@@ -1,6 +1,7 @@
 import type { Request } from "express";
 
-const SAFE_QUERY_KEYS = new Set([
+/** Query params safe to log or export. Shared with the Sentry sanitizer. */
+export const SAFE_QUERY_KEYS: ReadonlySet<string> = new Set([
   "limit",
   "maxPrice",
   "minPrice",
