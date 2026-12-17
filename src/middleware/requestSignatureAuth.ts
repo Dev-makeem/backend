@@ -19,6 +19,7 @@ import {
 import { rootLogger } from "../lib/logger.js";
 import { businessEventsTotal } from "../lib/metrics.js";
 import { cleanupRequestUpload } from "./uploadGuards.js";
+import "./request.js";
 
 declare global {
   namespace Express {
@@ -326,7 +327,7 @@ export async function requestSignatureAuth(req: Request, res: Response, next: Ne
   try {
     const apiKeyHash = hashApiKey(apiKey);
     const [row] = await db
-      .select({ signingSecret: publishers.signingSecret })
+      .select({ id: publishers.id, signingSecret: publishers.signingSecret })
       .from(publishers)
       .where(eq(publishers.apiKeyHash, apiKeyHash))
       .limit(1);
@@ -335,6 +336,9 @@ export async function requestSignatureAuth(req: Request, res: Response, next: Ne
       fail("No signing secret found — rotate your signing secret first");
       return;
     }
+
+    // Set the publisher ID for audit logging
+    req.publisherId = row.id;
 
     // Decrypt if SIGNING_SECRET_KEY is configured (#42). Legacy keys from
     // SIGNING_SECRET_LEGACY_KEYS are accepted during a key rotation.

@@ -13,6 +13,9 @@ declare global {
   }
 }
 
+// Import the shared publisherId extension from request.ts
+import "./request.js";
+
 export async function apiKeyAuth(req: Request, res: Response, next: NextFunction) {
   const key = req.headers["x-api-key"];
 
@@ -37,5 +40,6 @@ export async function apiKeyAuth(req: Request, res: Response, next: NextFunction
   }
 
   req.publisher = publisher;
+  req.publisherId = publisher.id;
   next();
 }
