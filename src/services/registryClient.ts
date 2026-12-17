@@ -149,6 +149,57 @@ function isPermanentRpcError(error: unknown): boolean {
 }
 
 /**
+ * Shared HTTP client for JSON-RPC requests with bounded timeout and error handling.
+ * Returns parsed JSON result or error details. Handles non-JSON responses gracefully.
+ */
+async function fetchJsonRpcResult(
+  rpcUrl: string,
+  method: string,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<{
+  ok: boolean;
+  httpStatus?: number;
+  result?: unknown;
+  error?: { code?: unknown; message?: unknown };
+}> {
+  try {
+    const response = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params,
+      }),
+      signal,
+    });
+
+    // Permanent HTTP client/protocol errors
+    if (
+      response.ok === false &&
+      [400, 401, 403, 404, 405, 422].includes(response.status)
+    ) {
+      return { ok: false, httpStatus: response.status };
+    }
+
+    const data = await response.json();
+    return {
+      ok: true,
+      result: data.result,
+      error: data.error,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") throw err;
+    if (err instanceof SyntaxError) {
+      return { ok: false, error: { message: "Invalid JSON response" } };
+    }
+    throw err;
+  }
+}
+
+/**
  * Poll Soroban RPC getTransaction until the transaction reaches a terminal
  * state or the attempt budget is exhausted. Returns PENDING on timeout.
  *
@@ -167,7 +218,7 @@ export async function pollTransactionStatus(
     signal?: AbortSignal;
   },
 ): Promise<{ status: TransactionStatus; txHash: string }> {
-  const server = registryClient.options.rpcUrl;
+  const rpcUrl = registryClient.options.rpcUrl;
   const timeoutMs = opts.timeoutMs ?? opts.requestTimeoutMs ?? config.REQUEST_TIMEOUT_MS;
 
   for (let attempt = 0; attempt < opts.maxAttempts; attempt++) {
@@ -220,47 +271,27 @@ export async function pollTransactionStatus(
         }, timeoutMs);
       });
 
-      const statusResultPromise = (async () => {
-        const statusResponse = await fetch(server, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "getTransaction",
-            params: { hash: txHash },
-          }),
-          signal: controller.signal,
-        });
-
-        if (
-          statusResponse.ok === false &&
-          [400, 401, 403, 404, 405, 422].includes(statusResponse.status)
-        ) {
-          return { permanentHttpFailure: true };
-        }
-
-        return {
-          permanentHttpFailure: false,
-          statusResult: await statusResponse.json(),
-        };
-      })();
+      const statusResultPromise = fetchJsonRpcResult(
+        rpcUrl,
+        "getTransaction",
+        { hash: txHash },
+        controller.signal,
+      );
 
       const outcome = await Promise.race([statusResultPromise, timeoutPromise]);
-      if (outcome.permanentHttpFailure) {
+      if (outcome.ok === false) {
         return { status: "FAILED", txHash };
       }
 
-      const statusResult = outcome.statusResult;
-      if (statusResult.error) {
-        if (isPermanentRpcError(statusResult.error)) {
+      if (outcome.error) {
+        if (isPermanentRpcError(outcome.error)) {
           return { status: "FAILED", txHash };
         }
         // NOT_FOUND, internal, server, and unknown transient errors continue polling.
         continue;
       }
 
-      const status = statusResult.result?.status;
+      const status = (outcome.result as any)?.status;
       if (status === "SUCCESS") return { status: "SUCCESS", txHash };
       if (status === "FAILED") return { status: "FAILED", txHash };
       // NOT_FOUND / PENDING: continue polling.
@@ -308,6 +339,17 @@ export { NETWORK_PASSPHRASE, keypair as registryKeypair };
 export type { Resource };
 
 /**
+ * Map contract error variants to actionable results.
+ * Returns null only for the NotFound variant (Errors[2]).
+ */
+function mapGetResourceError(err: { message?: string }): Error | null {
+  if (err.message === Errors[2].message) {
+    return null; // NotFound variant
+  }
+  return new Error(`Contract error: ${err.message}`);
+}
+
+/**
  * Fetch a resource from the on-chain vault registry.
  * Returns the parsed Resource (creator, price, metadata) or null if not found.
  */
@@ -316,8 +358,9 @@ export async function getResource(id: string): Promise<Resource | null> {
   const result = tx.result;
   if (result.isErr()) {
     const err = result.unwrapErr();
-    if (err.message === Errors[2].message) return null; // NotFound
-    throw new Error(`Contract error: ${err.message}`);
+    const mapped = mapGetResourceError(err);
+    if (mapped === null) return null;
+    throw mapped;
   }
   return result.unwrap();
 }
@@ -476,27 +519,24 @@ export async function submitSignedTx(
         : new DOMException("Signed transaction submission was aborted", "AbortError");
     }
 
-    const server = registryClient.options.rpcUrl;
-    const response = await fetch(server, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "sendTransaction",
-        params: {
-          transaction: signedXdr,
-        },
-      }),
-      signal: opts.signal,
-    });
+    const rpcUrl = registryClient.options.rpcUrl;
+    const submitResult = await fetchJsonRpcResult(
+      rpcUrl,
+      "sendTransaction",
+      { transaction: signedXdr },
+      opts.signal,
+    );
 
-    const result = await response.json();
+    if (submitResult.ok === false) {
+      getLogger().warn(
+        { event: "onchain_submit", phase: "send", success: false, httpStatus: submitResult.httpStatus },
+        "signed transaction submission failed with HTTP error",
+      );
+      return { state: "failed", txHash: "", error: "Transaction submission failed" };
+    }
 
-    if (result.error) {
-      const message = result.error.message || "Transaction submission failed";
+    if (submitResult.error) {
+      const message = (submitResult.error as any)?.message || "Transaction submission failed";
       getLogger().warn(
         { event: "onchain_submit", phase: "send", success: false, error: message },
         "signed transaction submission failed",
@@ -504,7 +544,11 @@ export async function submitSignedTx(
       return { state: "failed", txHash: "", error: message };
     }
 
-    const txHash: string = result.result.hash;
+    const txHash: string = (submitResult.result as any)?.hash;
+    if (!txHash) {
+      return { state: "failed", txHash: "", error: "No transaction hash in response" };
+    }
+
     getLogger().info(
       { event: "onchain_submit", phase: "sent", txHash },
       "signed transaction submitted",

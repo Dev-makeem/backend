@@ -111,8 +111,8 @@ const { thumbnailCalls, thumbnailState, thumbnailWarn } = vi.hoisted(() => ({
 // The service imports { enqueueStorageCleanup, enqueueThumbnailJob } from './workerQueue.js'
 vi.mock("./workerQueue.js", () => ({
   enqueueStorageCleanup: vi.fn().mockResolvedValue(undefined),
-  enqueueThumbnailJob: (input: Record<string, unknown>) => {
-    thumbnailCalls.push(input);
+  enqueueThumbnailJob: (resourceId: string) => {
+    thumbnailCalls.push({ resourceId });
     // Return the controlled promise so tests can resolve/reject as needed.
     return thumbnailState.promise ?? Promise.resolve({ status: "queued" as const });
   },
