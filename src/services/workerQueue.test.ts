@@ -29,7 +29,7 @@ describe("enqueueThumbnailJob", () => {
   });
 
   it("reports a skipped outcome when the resource was deleted", async () => {
-    const outcome = await enqueueThumbnailJob({ resourceId: "deleted-resource" });
+    const outcome = await enqueueThumbnailJob("deleted-resource");
 
     expect(outcome).toEqual({ status: "skipped", reason: "resource_missing" });
     expect(updates).toEqual([{ thumbnailStatus: "pending" }]);
@@ -38,7 +38,7 @@ describe("enqueueThumbnailJob", () => {
   it("reports a queued outcome when the resource exists", async () => {
     updatedRows.rows = [{ id: "existing-resource" }];
 
-    const outcome = await enqueueThumbnailJob({ resourceId: "existing-resource" });
+    const outcome = await enqueueThumbnailJob("existing-resource");
 
     expect(outcome).toEqual({ status: "queued" });
   });

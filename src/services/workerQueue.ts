@@ -23,18 +23,15 @@ export async function enqueueStorageCleanup(job: {
 }
 
 /**
- * Mark an image resource as awaiting thumbnail generation (#89). The worker
- * re-reads the original from storage, so the upload buffer isn't persisted.
+ * Mark an image resource as awaiting thumbnail generation (#89).
+ * Updates only the thumbnailStatus by resourceId. The worker re-reads the
+ * original from storage, so temporary buffers and filenames are not needed.
  */
-export async function enqueueThumbnailJob(job: {
-  resourceId: string;
-  fileBuffer?: Buffer;
-  filename?: string;
-}): Promise<ThumbnailEnqueueResult> {
+export async function enqueueThumbnailJob(resourceId: string): Promise<ThumbnailEnqueueResult> {
   const updated = await db
     .update(resources)
     .set({ thumbnailStatus: "pending" })
-    .where(eq(resources.id, job.resourceId))
+    .where(eq(resources.id, resourceId))
     .returning({ id: resources.id });
 
   return updated.length > 0
